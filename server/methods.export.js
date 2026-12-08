@@ -31,6 +31,16 @@ const PATIENT_SCOPED_COLLECTIONS = [
   'Tasks'
 ];
 
+// Collections that are structural in the main but whose documents CAN point at
+// a patient. Only the unlinked documents are served: Mongo's `field: null`
+// matches a missing or null field, so anything carrying a patient/subject
+// element at all (even an empty one) is withheld.
+const UNLINKED_ONLY = { patient: null, subject: null };
+const PATIENT_LINK_FILTERS = {
+  Devices: UNLINKED_ONLY,
+  CrewedVehicles: UNLINKED_ONLY   // @orbital — Device-shaped documents
+};
+
 const DEFAULT_LIMIT = 5000;
 const MAX_LIMIT = 20000;
 
@@ -56,14 +66,25 @@ Meteor.ServerMethods.define('exportData.fetchCollection', {
   const requested = Number(get(params, 'limit', DEFAULT_LIMIT)) || DEFAULT_LIMIT;
   const limit = Math.min(Math.max(requested, 1), MAX_LIMIT);
 
-  const resources = await collection.find({}, { limit: limit }).fetchAsync();
-  const total = await collection.find({}).countAsync();
+  const selector = PATIENT_LINK_FILTERS[collectionName] || {};
+  const resources = await collection.find(selector, { limit: limit }).fetchAsync();
+  const total = await collection.find(selector).countAsync();
   const truncated = total > resources.length;
+
+  let withheld = 0;
+  if (PATIENT_LINK_FILTERS[collectionName]) {
+    withheld = (await collection.find({}).countAsync()) - total;
+    if (withheld > 0) {
+      log.info('exportData.fetchCollection withheld patient-linked documents', { collectionName, withheld });
+    } else {
+      log.debug('exportData.fetchCollection found no patient-linked documents', { collectionName });
+    }
+  }
 
   if (truncated) {
     log.warn('exportData.fetchCollection truncated', { collectionName, total, returned: resources.length, limit });
   }
   log.info('exportData.fetchCollection', { collectionName, returned: resources.length, total, userId: get(context, 'userId', null) });
 
-  return { resources: resources, total: total, truncated: truncated };
+  return { resources: resources, total: total, truncated: truncated, withheld: withheld };
 });

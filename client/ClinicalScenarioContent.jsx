@@ -92,9 +92,22 @@ var STRUCTURAL_TYPES = [
   'CodeSystem', 'ValueSet', 'ConceptMap', 'NamingSystem',
   'StructureDefinition', 'SearchParameter', 'Questionnaire',
   'PlanDefinition', 'ActivityDefinition', 'Library', 'Measure',
-  'Medication', 'Organization', 'Location', 'Practitioner',
-  'PractitionerRole', 'HealthcareService', 'Endpoint', 'InsurancePlan', 'List'
+  'Medication', 'NutritionProduct', 'Organization', 'Location', 'Practitioner',
+  'PractitionerRole', 'HealthcareService', 'Endpoint', 'InsurancePlan', 'List',
+  'Device',
+  // Non-FHIR-named collection from @orbital (Device-shaped documents). Offered
+  // only when that package has registered it on Meteor.Collections.
+  'CrewedVehicle'
 ];
+
+// Mirrors PATIENT_LINK_FILTERS in server/methods.export.js: these collections
+// export only documents with no patient/subject element at all. Applied to the
+// client-cache path so a cached copy cannot bypass the server-side filter.
+var PATIENT_LINK_FILTERED = ['Devices', 'CrewedVehicles'];
+
+function isPatientLinked(resource) {
+  return get(resource, 'patient', null) !== null || get(resource, 'subject', null) !== null;
+}
 
 function pluralizeType(typeName) {
   return typeName.endsWith('y')
@@ -569,6 +582,13 @@ function ClinicalScenarioContent() {
         var collection = Meteor.Collections[item.plural];
         var cached = collection ? collection.find({}).fetch() : [];
         if (cached.length > 0) {
+          if (PATIENT_LINK_FILTERED.indexOf(item.plural) !== -1) {
+            var unlinked = cached.filter(function(doc) { return !isPatientLinked(doc); });
+            if (unlinked.length < cached.length) {
+              problems.push(item.type + ': ' + (cached.length - unlinked.length) + ' patient-linked withheld');
+            }
+            cached = unlinked;
+          }
           allResources = allResources.concat(cached);
           continue;
         }
@@ -576,6 +596,9 @@ function ClinicalScenarioContent() {
           var result = await Meteor.rpc('exportData.fetchCollection', { collectionName: item.plural });
           var fetched = get(result, 'resources', []) || [];
           allResources = allResources.concat(fetched);
+          if (get(result, 'withheld', 0) > 0) {
+            problems.push(item.type + ': ' + get(result, 'withheld') + ' patient-linked withheld');
+          }
           if (get(result, 'truncated')) {
             problems.push(item.type + ' truncated at ' + fetched.length + ' of ' + get(result, 'total', '?'));
           }
