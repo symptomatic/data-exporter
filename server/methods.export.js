@@ -41,20 +41,43 @@ const PATIENT_LINK_FILTERS = {
   CrewedVehicles: UNLINKED_ONLY   // @orbital — Device-shaped documents
 };
 
+// CareCommons assessment 2026-12-23 (P0-3 / CC3-1): this method used a DENYLIST
+// (PATIENT_SCOPED_COLLECTIONS) and so served every collection NOT on it —
+// including Patients, ServerConfiguration (holds the x509 key), OAuthClients
+// and AuditEvents — wholesale to any signed-in account. Replaced with a strict
+// ALLOWLIST of non-PHI terminology / definitional / administrative collections;
+// anything else (patient-compartment, secrets, identity) is refused. The method
+// is additionally gated to clinicians/administrators and audited.
+const EXPORTABLE_COLLECTIONS = [
+  // Terminology & definitional (no PHI)
+  'CodeSystems', 'ValueSets', 'ConceptMaps', 'NamingSystems',
+  'StructureDefinitions', 'SearchParameters', 'Libraries',
+  'PlanDefinitions', 'ActivityDefinitions', 'Questionnaires', 'Measures',
+  'Medications', 'Substances',
+  // Administrative directory (no patient data)
+  'Locations', 'Organizations', 'HealthcareServices', 'Endpoints',
+  'Practitioners', 'PractitionerRoles', 'InsurancePlans', 'OrganizationAffiliations'
+];
+
 const DEFAULT_LIMIT = 5000;
 const MAX_LIMIT = 20000;
 
 Meteor.ServerMethods.define('exportData.fetchCollection', {
-  description: 'Snapshot-fetch a non-patient-scoped collection for the Clinical Scenario exporter',
-  requireAuth: true
+  description: 'Snapshot-fetch a non-PHI (terminology/definitional/administrative) collection for the Clinical Scenario exporter',
+  requireAuth: true,
+  allow: 'clinician',
+  phi: false
 }, async function(params, context) {
   const collectionName = String(get(params, 'collectionName', '')).trim();
   if (!collectionName || !/^[A-Za-z]+$/.test(collectionName)) {
     throw new Meteor.Error('invalid-collection', 'collectionName must be a plain collection name');
   }
-  if (PATIENT_SCOPED_COLLECTIONS.indexOf(collectionName) !== -1) {
-    throw new Meteor.Error('patient-scoped',
-      collectionName + ' is a patient-compartment collection — load it through a patient-scoped view instead.');
+  if (EXPORTABLE_COLLECTIONS.indexOf(collectionName) === -1) {
+    // Fail closed: only the explicit non-PHI allowlist may be snapshot-fetched.
+    // Patient-compartment, identity and secret collections are never exportable.
+    throw new Meteor.Error('not-exportable',
+      collectionName + ' is not an exportable collection. Only non-PHI terminology, definitional and ' +
+      'administrative collections may be snapshot-fetched here.');
   }
 
   const collection = get(global, 'Collections.' + collectionName) ||
@@ -85,6 +108,15 @@ Meteor.ServerMethods.define('exportData.fetchCollection', {
     log.warn('exportData.fetchCollection truncated', { collectionName, total, returned: resources.length, limit });
   }
   log.info('exportData.fetchCollection', { collectionName, returned: resources.length, total, userId: get(context, 'userId', null) });
+
+  // Record the bulk export (clinician/admin reaching a wide, non-patient dataset).
+  const access = get(Meteor, 'MethodAccess');
+  if (access && typeof access.audit === 'function') {
+    await access.audit(context, {
+      method: 'exportData.fetchCollection', action: 'read', resourceType: collectionName,
+      count: resources.length, description: 'Clinical-scenario snapshot export of a non-PHI collection'
+    });
+  }
 
   return { resources: resources, total: total, truncated: truncated, withheld: withheld };
 });
